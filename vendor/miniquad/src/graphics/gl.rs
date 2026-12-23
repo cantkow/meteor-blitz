@@ -25,6 +25,8 @@ pub mod raw_gl {
 struct Buffer {
     gl_buf: GLuint,
     buffer_type: BufferType,
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    usage: BufferUsage,
     size: usize,
     // Dimension of the indices for this buffer,
     // used only as a type argument for glDrawElements and can be
@@ -1388,6 +1390,7 @@ impl RenderingBackend for GlContext {
         let buffer = Buffer {
             gl_buf,
             buffer_type: type_,
+            usage,
             size,
             index_type,
         };
@@ -1416,7 +1419,16 @@ impl RenderingBackend for GlContext {
         self.cache.store_buffer_binding(gl_target);
         self.cache
             .bind_buffer(gl_target, buffer.gl_buf, buffer.index_type);
-        unsafe { glBufferSubData(gl_target, 0, size as _, data.ptr as _) };
+        unsafe {
+            #[cfg(target_os = "ios")]
+            if matches!(buffer.usage, BufferUsage::Stream) {
+                glBufferData(gl_target, size as _, data.ptr as _, GL_STREAM_DRAW);
+            } else {
+                glBufferSubData(gl_target, 0, size as _, data.ptr as _);
+            }
+            #[cfg(not(target_os = "ios"))]
+            glBufferSubData(gl_target, 0, size as _, data.ptr as _);
+        }
         self.cache.restore_buffer_binding(gl_target);
     }
 

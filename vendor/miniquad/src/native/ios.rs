@@ -650,7 +650,7 @@ unsafe fn create_opengl_view(screen_rect: NSRect, _sample_count: i32, high_dpi: 
     ];
     msg_send_![
         glk_view_obj,
-        setDrawableDepthFormat: frameworks::GLKViewDrawableDepthFormat::Format24 as i32
+        setDrawableDepthFormat: frameworks::GLKViewDrawableDepthFormat::FormatNone as i32
     ];
     msg_send_![
         glk_view_obj,

@@ -573,11 +573,12 @@ impl Batch {
 }
 
 const VERTEX: &str = r#"#version 100
+precision highp float;
 attribute vec3 position;
 attribute vec2 texcoord;
 attribute vec4 color0;
-varying vec2 uv;
-varying vec4 color;
+varying highp vec2 uv;
+varying lowp vec4 color;
 uniform mat4 Model;
 uniform mat4 Projection;
 void main() {
@@ -588,8 +589,8 @@ void main() {
 
 const FRAGMENT: &str = r#"#version 100
 precision mediump float;
-varying vec2 uv;
-varying vec4 color;
+varying highp vec2 uv;
+varying lowp vec4 color;
 uniform sampler2D Texture;
 void main() {
     gl_FragColor = color * texture2D(Texture, uv);

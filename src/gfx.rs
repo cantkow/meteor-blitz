@@ -223,10 +223,11 @@ const SPHERE_R2: f32 = 490_000.0;
 const SPHERE_R: f32 = 700.0;
 
 const DEFAULT_VERTEX: &str = r#"#version 100
+precision highp float;
 attribute vec3 position;
 attribute vec2 texcoord;
 attribute vec4 color0;
-varying lowp vec2 uv;
+varying highp vec2 uv;
 varying lowp vec4 color;
 uniform mat4 Model;
 uniform mat4 Projection;
@@ -239,7 +240,7 @@ void main() {
 const TEXTURED_FRAGMENT: &str = r#"#version 100
 precision mediump float;
 varying lowp vec4 color;
-varying lowp vec2 uv;
+varying highp vec2 uv;
 uniform sampler2D Texture;
 void main() {
     gl_FragColor = texture2D(Texture, uv) * color;
@@ -250,7 +251,7 @@ void main() {
 const FLASH_FRAGMENT: &str = r#"#version 100
 precision mediump float;
 varying lowp vec4 color;
-varying lowp vec2 uv;
+varying highp vec2 uv;
 uniform sampler2D Texture;
 void main() {
     vec4 t = texture2D(Texture, uv);
@@ -260,8 +261,8 @@ void main() {
 /// 13-tap energy-preserving downsample (Jim Jimenez / COD) for the bloom
 /// pyramid: suppresses single-pixel fireflies while staying smooth.
 const BLOOM_DOWN_FRAGMENT: &str = r#"#version 100
-precision mediump float;
-varying lowp vec2 uv;
+precision highp float;
+varying highp vec2 uv;
 uniform sampler2D Texture;
 uniform vec2 Texel;
 void main() {
@@ -289,8 +290,8 @@ void main() {
 /// 9-tap tent-filter upsample, additively blended onto the next larger mip
 /// in the bloom pyramid to build a tight core plus wide velvety halo.
 const BLOOM_UP_FRAGMENT: &str = r#"#version 100
-precision mediump float;
-varying lowp vec2 uv;
+precision highp float;
+varying highp vec2 uv;
 uniform sampler2D Texture;
 uniform vec2 Texel;
 uniform float Weight;
@@ -310,8 +311,8 @@ void main() {
 
 /// Plain additive bloom composite for screens without post-processing.
 const BLOOM_ADD_FRAGMENT: &str = r#"#version 100
-precision mediump float;
-varying lowp vec2 uv;
+precision highp float;
+varying highp vec2 uv;
 uniform sampler2D Texture;
 uniform float Strength;
 void main() {
@@ -573,7 +574,7 @@ void main() {
         vec3 key = normalize(vec3(-0.45, -0.55, 0.7));
         vec3 view_dir = vec3(0.0, 0.0, 1.0);
         vec3 half_key = normalize(key + view_dir);
-        float limb = clamp(length(view_ndc), 0.0, 1.0);
+        float limb = clamp(length(view_ndc), 1e-5, 1.0);
         float fresnel = pow(limb, 2.8);
 
         // Per-world terrain base preparation.
@@ -635,7 +636,7 @@ void main() {
         float relief_hi = (WorldStyle > 2.5 && WorldStyle < 4.5) ? 1.54 : 1.45;
         float relief = clamp(dot(n, key) / key.z, relief_lo, relief_hi);
         // Subtle key-light specular glint on water and rocky rims.
-        float key_spec = pow(max(dot(n, half_key), 0.0), spec_power) * spec_mask * (1.0 - cloud_a * 0.85);
+        float key_spec = pow(max(dot(n, half_key), 1e-5), spec_power) * spec_mask * (1.0 - cloud_a * 0.85);
 
         vec3 light_ground = vec3(0.0);
         vec3 light_cloud = vec3(0.0);
@@ -651,7 +652,7 @@ void main() {
             light_cloud += LightColor[i] * att * 0.85;
             if (spec_mask > 0.01) {
                 vec3 h = normalize(l + view_dir);
-                light_spec += LightColor[i] * att * pow(max(dot(n, h), 0.0), spec_power);
+                light_spec += LightColor[i] * att * pow(max(dot(n, h), 1e-5), spec_power);
             }
         }
         // Overlapping lights saturate softly instead of washing out.
@@ -675,6 +676,7 @@ void main() {
 /// on the landscape canvas (NdcToCanvas maps clip space back to it) and
 /// normalised screen coords for atmospheric Fresnel limb glow.
 const BACKDROP_VERTEX: &str = r#"#version 100
+precision highp float;
 attribute vec3 position;
 attribute vec2 texcoord;
 attribute vec4 color0;
@@ -733,6 +735,7 @@ pub fn lit_color(angle_deg: f32, mat: SpriteMat, alpha: f32) -> Color {
 /// Per-pixel lit sprite vertex shader: forwards exact play-plane canvas
 /// coordinates so every pixel receives directional point lights and relief.
 const LIT_VERTEX: &str = r#"#version 100
+precision highp float;
 attribute vec3 position;
 attribute vec2 texcoord;
 attribute vec4 color0;
@@ -858,8 +861,8 @@ void main() {
     // Keep original baked shading intact while adding crisp 3D relief.
     float shade = mix(0.76, 1.22, key_diff);
     vec3 half_key = normalize(key + view_dir);
-    float key_spec = pow(max(dot(n, half_key), 0.0), spec_p) * spec_k * solid;
-    float fresnel = pow(clamp(1.0 - n.z, 0.0, 1.0), 2.4) * solid;
+    float key_spec = pow(max(dot(n, half_key), 1e-5), spec_p) * spec_k * solid;
+    float fresnel = pow(clamp(1.0 - n.z, 1e-5, 1.0), 2.4) * solid;
 
     // Per-pixel dynamic point lights (explosions, shots, ship).
     vec3 dyn_diff = vec3(0.0);
@@ -874,7 +877,7 @@ void main() {
         // Directional wrap lighting so explosions dramatically rim-light rocks.
         dyn_diff += LightColor[i] * att * (0.28 + 0.95 * ndl);
         vec3 h = normalize(l + view_dir);
-        dyn_spec += LightColor[i] * att * pow(max(dot(n, h), 0.0), spec_p);
+        dyn_spec += LightColor[i] * att * pow(max(dot(n, h), 1e-5), spec_p);
     }
     dyn_diff = dyn_diff / (1.0 + dyn_diff * 0.85);
     dyn_spec = dyn_spec / (1.0 + dyn_spec);
@@ -894,7 +897,7 @@ void main() {
 const SHIELD_FRAGMENT: &str = r#"#version 100
 precision highp float;
 varying lowp vec4 color;
-varying lowp vec2 uv;
+varying highp vec2 uv;
 uniform float Time;
 
 float hex_edge(vec2 p) {
@@ -927,8 +930,8 @@ void main() {
     float sn = sin(ang);
     vec2 rot_p = vec2(sph.x * cs - sph.y * sn, sph.x * sn + sph.y * cs);
     float hex = hex_grid(rot_p * 3.4);
-    float rim = pow(clamp(r, 0.0, 1.0), 3.6) * smoothstep(1.0, 0.87, r);
-    float inner_rim = pow(clamp(r, 0.0, 1.0), 1.8) * smoothstep(1.0, 0.82, r);
+    float rim = pow(clamp(r, 1e-5, 1.0), 3.6) * smoothstep(1.0, 0.87, r);
+    float inner_rim = pow(clamp(r, 1e-5, 1.0), 1.8) * smoothstep(1.0, 0.82, r);
     float sweep = 0.7 + 0.3 * sin(atan(p.y, p.x) * 3.0 - Time * 5.2 + r * 4.0);
     float energy = (rim * 1.15 + hex * inner_rim * 0.62 + inner_rim * 0.14) * sweep;
     vec3 col = mix(vec3(0.18, 0.78, 1.0), vec3(0.78, 0.98, 1.0), clamp(rim * 0.9 + hex * 0.4, 0.0, 1.0));
@@ -942,7 +945,7 @@ void main() {
 const GRAVITY_FRAGMENT: &str = r#"#version 100
 precision highp float;
 varying lowp vec4 color;
-varying lowp vec2 uv;
+varying highp vec2 uv;
 uniform float Time;
 uniform float Gripped;
 
@@ -950,7 +953,7 @@ void main() {
     float u = uv.x;
     float v = uv.y * 2.0 - 1.0;
     float av = abs(v);
-    float edge = pow(clamp(1.0 - av, 0.0, 1.0), 1.8);
+    float edge = pow(clamp(1.0 - av, 1e-5, 1.0), 1.8);
     // Flowing energy rings: faster and tighter when gripping an enemy.
     float speed = mix(2.4, 4.4, Gripped);
     float freq = mix(5.0, 7.5, Gripped);
@@ -996,7 +999,7 @@ void main() {
 
     vec3 L = normalize(vec3(-0.55, -0.65, 0.52));
     float ndl = clamp(dot(N, L), 0.0, 1.0);
-    float rim = pow(1.0 - clamp(N.z, 0.0, 1.0), 1.8);
+    float rim = pow(max(1.0 - clamp(N.z, 0.0, 1.0), 1e-5), 1.8);
     float relief = 0.68 + 0.55 * ndl + 0.30 * rim;
 
     vec3 dyn = vec3(0.0);
@@ -1048,22 +1051,29 @@ void main() {
     vec2 c = to_canvas(uv);
     vec2 shift = vec2(0.0);
     for (int i = 0; i < 4; i++) {
-        vec2 d = c - Waves[i].xy;
-        float dist = length(d);
-        float band = (dist - Waves[i].z) / 14.0;
-        shift += d / max(dist, 1.0) * Waves[i].w * exp(-band * band);
+        if (Waves[i].w > 0.0001) {
+            vec2 d = c - Waves[i].xy;
+            float dist = length(d);
+            float band = (dist - Waves[i].z) / 14.0;
+            shift += d / max(dist, 1.0) * Waves[i].w * exp(-band * band);
+        }
     }
     float mag = length(shift);
-    float split = mag * 0.28;
-    vec2 dir = shift / max(mag, 0.001);
-    vec2 uv_r = to_uv(c - shift - dir * split);
-    vec2 uv_g = to_uv(c - shift);
-    vec2 uv_b = to_uv(c - shift + dir * split);
+    vec2 uv_r = uv;
+    vec2 uv_g = uv;
+    vec2 uv_b = uv;
+    if (mag > 0.0001) {
+        float split = mag * 0.28;
+        vec2 dir = shift / mag;
+        uv_r = to_uv(c - shift - dir * split);
+        uv_g = to_uv(c - shift);
+        uv_b = to_uv(c - shift + dir * split);
+    }
     vec3 rgb = vec3(
         texture2D(Texture, uv_r).r,
         texture2D(Texture, uv_g).g,
         texture2D(Texture, uv_b).b);
-    vec3 lin = pow(max(rgb, vec3(0.0)), vec3(2.2));
+    vec3 lin = pow(max(rgb, vec3(1e-5)), vec3(2.2));
     if (BloomStrength > 0.0) {
         vec3 glow = vec3(
             texture2D(Bloom, uv_r).r,
@@ -1071,18 +1081,19 @@ void main() {
             texture2D(Bloom, uv_b).b);
         // Add both linear energy and a soft screen-like halo so hot emitters
         // stay saturated instead of hard-clipping to flat white.
-        lin += pow(max(glow, vec3(0.0)), vec3(1.6)) * BloomStrength;
+        lin += pow(max(glow, vec3(1e-5)), vec3(1.6)) * BloomStrength;
     }
     // Calibrated ACES rolloff: preserves punchy midtones and deep blacks while
     // turning blazing explosions and lasers into silky incandescent cores.
-    rgb = pow(aces_filmic(lin * 1.08), vec3(1.0 / 2.2));
+    rgb = pow(max(aces_filmic(lin * 1.08), vec3(1e-5)), vec3(1.0 / 2.2));
     float luma = dot(rgb, vec3(0.299, 0.587, 0.114));
     rgb = mix(vec3(luma), rgb, Saturation);
     rgb = Lift + rgb * Gain;
     vec2 v = (c - vec2(240.0, 160.0)) / vec2(View.x * 0.5, 160.0);
     rgb *= 1.0 - Vignette * dot(v, v) * 0.48;
-    // 1-LSB triangular-like dither removes dark space and vignette banding.
-    float n = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
+    // 1-LSB Interleaved Gradient Noise dither (avoids large-argument sin()
+    // overflow/NaN above 2^16 on mobile GPUs).
+    float n = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
     rgb += (n - 0.5) / 255.0;
     gl_FragColor = vec4(clamp(rgb, 0.0, 1.0), 1.0) * color;
 }"#;
