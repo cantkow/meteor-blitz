@@ -11,7 +11,7 @@
 use macroquad::prelude::*;
 use crate::gas::FluidSplat;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
 mod imp {
     use super::*;
     use macroquad::miniquad::{
@@ -732,7 +732,7 @@ void main() {
 ///   converges cleanly with zero quantization stalls.
 /// - Luminous plasma dye (`512x512` `RGBA8`, `GL_LINEAR`): HDR scaled by `3.0`
 ///   with clamped MacCormack advection and anti-stall floor decay.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "ios"))]
 mod imp {
     use super::*;
     use macroquad::miniquad::{

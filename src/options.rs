@@ -131,7 +131,11 @@ impl Options {
 
     fn rows(&self) -> Vec<Row> {
         match self.page {
-            Page::Main => MAIN_ROWS.to_vec(),
+            Page::Main => MAIN_ROWS
+                .iter()
+                .copied()
+                .filter(|r| !cfg!(target_os = "ios") || !matches!(r, Row::Fullscreen | Row::Resolution))
+                .collect(),
             Page::Controls => ACTIONS
                 .iter()
                 .map(|&a| Row::Bind(a))
@@ -213,10 +217,27 @@ impl Options {
             }
         }
 
-        // Mouse: hover selects; a click activates; sliders follow a drag.
+        // Mouse & touch: hover selects; a click/tap selects and activates;
+        // sliders follow a drag; scroll arrows and top-left Back work by tap.
         let mouse = Canvas::mouse();
+        let pressed_left = is_mouse_button_pressed(MouseButton::Left);
+        if pressed_left && Rect::new(LABEL_X - 18.0, 2.0, 82.0, 28.0).contains(mouse) {
+            return Some(self.back());
+        }
+        if pressed_left && rows.len() > VISIBLE_ROWS && mouse.x >= VALUE_X + 2.0 && mouse.x <= VALUE_X + 44.0 {
+            let max = rows.len() - VISIBLE_ROWS;
+            if mouse.y < CANVAS_H * 0.5 && self.scroll > 0 {
+                self.scroll = self.scroll.saturating_sub(3);
+                self.selected = self.selected.clamp(self.scroll, self.scroll + VISIBLE_ROWS - 1);
+                return Some(Outcome::Click);
+            } else if mouse.y >= CANVAS_H * 0.5 && self.scroll < max {
+                self.scroll = (self.scroll + 3).min(max);
+                self.selected = self.selected.clamp(self.scroll, self.scroll + VISIBLE_ROWS - 1);
+                return Some(Outcome::Click);
+            }
+        }
         let hovered = self.visible(rows.len()).find(|&i| self.rect(i).contains(mouse));
-        if mouse_delta_position() != Vec2::ZERO {
+        if mouse_delta_position() != Vec2::ZERO || pressed_left {
             if let Some(i) = hovered {
                 self.selected = i;
                 if let Row::Bind(_) = rows[i] {
@@ -224,15 +245,15 @@ impl Options {
                 }
             }
         }
-        let click = is_mouse_button_pressed(MouseButton::Left) && hovered.is_some();
-        if is_mouse_button_pressed(MouseButton::Left) {
+        let row = rows[self.selected];
+        let click = pressed_left && hovered.is_some();
+        if pressed_left {
             self.dragging = hovered.is_some_and(|i| matches!(rows[i], Row::Music | Row::Effects | Row::Shake | Row::Zoom | Row::HudScale));
         }
         if !is_mouse_button_down(MouseButton::Left) {
             self.dragging = false;
         }
         if self.dragging {
-            let row = rows[self.selected];
             set_slider(row, settings, ((mouse.x - SLIDER_X) / SLIDER_W).clamp(0.0, 1.0));
         } else if click || pad::pressed(Button::A) || pad::enter_pressed() {
             outcome = self.activate(row, settings);
@@ -329,6 +350,7 @@ impl Options {
         };
         let title_scale = if self.page == Page::Controls { 0.8 } else { 1.0 };
         font.text(title, 240.0, TITLE_Y, title_scale, Align::Centre, white);
+        font.text("< Back", LABEL_X, TITLE_Y + 6.0, 0.55, Align::Left, dim);
         let rows = self.rows();
         if let Some(r) = rows.get(self.selected) {
             let rect = self.rect(self.selected);

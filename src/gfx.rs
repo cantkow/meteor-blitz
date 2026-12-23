@@ -160,9 +160,13 @@ pub fn set_window_resolution(width: u32, height: u32) {
             macroquad::miniquad::window::set_window_size(w, h);
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(not(target_os = "macos"), not(target_os = "ios")))]
     {
         macroquad::miniquad::window::set_window_size(width.max(1), height.max(1));
+    }
+    #[cfg(target_os = "ios")]
+    {
+        let _ = (width, height);
     }
 }
 
@@ -1180,18 +1184,27 @@ fn backdrop_mesh(flipped: bool, wide: f32, zoom: f32) -> Mesh {
     // zoomed-out view (`zoom` times the area across) grows it the same way,
     // with cells `zoom` times larger so the mesh keeps its vertex count
     // (one draw holds only so many).
-    let sphere = if flipped { 1.0 } else { (wide * zoom).powf(1.5) };
+    let sphere = if flipped {
+        1.0
+    } else if wide > 1.25 {
+        (wide * zoom).powf(1.65)
+    } else {
+        (wide * zoom).powf(1.5)
+    };
     let cell = CELL * zoom;
-    let half_x = (DRAWN_HALF_X * wide).ceil() as i32 + (wide * zoom > 1.0) as i32;
-    let half_y = DRAWN_HALF_Y + (zoom > 1.0) as i32;
+    let half_x = (DRAWN_HALF_X * wide).ceil() as i32 + (wide * zoom > 1.0) as i32 + 1;
+    let half_y = DRAWN_HALF_Y + (zoom > 1.0) as i32 + 2;
     let cols = (2 * half_x + 1) as usize;
     let rows = (2 * half_y + 1) as usize;
     let mut vertices = Vec::with_capacity(cols * rows);
+    let mut valid = Vec::with_capacity(cols * rows);
     for ix in -half_x..=half_x {
         for iy in -half_y..=half_y {
             let x = ix as f32 * cell;
             let y = iy as f32 * cell;
             let z = sign * offset_z(-x, -y, sphere);
+            let ok = z.is_finite();
+            valid.push(ok);
             // The menu's flipped surface takes the texture axes swapped
             // (measured against the emulator menu frame); the play-plane
             // mesh keeps the mapping used by the glued ground scroll.
@@ -1200,7 +1213,7 @@ fn backdrop_mesh(flipped: bool, wide: f32, zoom: f32) -> Mesh {
             } else {
                 (x * TEXEL_PER_UNIT, -y * TEXEL_PER_UNIT)
             };
-            vertices.push(Vertex::new(x, y, z, u, v, WHITE));
+            vertices.push(Vertex::new(x, y, if ok { z } else { 0.0 }, u, v, WHITE));
         }
     }
     let mut indices = Vec::new();
@@ -1209,7 +1222,7 @@ fn backdrop_mesh(flipped: bool, wide: f32, zoom: f32) -> Mesh {
             let i0 = (ix * rows + iy) as u16;
             let i1 = ((ix + 1) * rows + iy) as u16;
             let quad = [i0, i1, i0 + 1, i1, i1 + 1, i0 + 1];
-            if quad.iter().all(|&i| vertices[i as usize].position.z.is_finite()) {
+            if quad.iter().all(|&i| valid[i as usize]) {
                 indices.extend_from_slice(&quad);
             }
         }
@@ -2081,7 +2094,9 @@ impl Canvas {
 pub fn asset_scale() -> f32 {
     #[cfg(target_arch = "wasm32")]
     const DEFAULT_SCALE: f32 = 1.0;
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(target_os = "ios")]
+    const DEFAULT_SCALE: f32 = 4.0;
+    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "ios")))]
     const DEFAULT_SCALE: f32 = 8.0;
     static SCALE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
     *SCALE.get_or_init(|| match std::env::var("MB_HD").as_deref() {

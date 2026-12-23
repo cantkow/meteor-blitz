@@ -1842,7 +1842,8 @@ impl Play {
             State::Entering => {
                 // Allow weapon switches queued during the stage fade-in, while
                 // ignoring bomb/boost/fire presses until play begins.
-                self.pending.switch_weapon |= bindings::pressed(Action::SwitchWeapon);
+                self.pending.switch_weapon |=
+                    bindings::pressed(Action::SwitchWeapon) || touch::take_switch_weapon();
                 self.pending.bomb = false;
                 self.pending.boost = false;
                 self.pending.fire_press = false;

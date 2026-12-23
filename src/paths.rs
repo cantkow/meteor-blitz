@@ -55,7 +55,9 @@ fn bundled_data() -> Option<PathBuf> {
 /// The per-user save folder for "Meteor Blitz".
 fn user_dir() -> Option<PathBuf> {
     let home = || std::env::var_os("HOME").map(PathBuf::from);
-    if cfg!(target_os = "macos") {
+    if cfg!(target_os = "ios") {
+        Some(home()?.join("Documents"))
+    } else if cfg!(target_os = "macos") {
         Some(home()?.join("Library/Application Support/Meteor Blitz"))
     } else if cfg!(windows) {
         Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Meteor Blitz"))

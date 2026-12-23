@@ -50,7 +50,15 @@ const TAP_SLOP: f32 = 6.5;
 /// mousemove events are allowed to hide the touch HUD.
 const MOUSE_HIDE_GRACE: f32 = 0.55;
 /// Where the sticks rest when no thumb holds them, from the bottom corners.
+#[cfg(target_os = "ios")]
+const REST_INSET: Vec2 = vec2(84.0, 62.0);
+#[cfg(not(target_os = "ios"))]
 const REST_INSET: Vec2 = vec2(68.0, 62.0);
+/// Horizontal inset from the left/right screen edges for action buttons.
+#[cfg(target_os = "ios")]
+const BUTTON_EDGE_INSET: f32 = 54.0;
+#[cfg(not(target_os = "ios"))]
+const BUTTON_EDGE_INSET: f32 = 34.0;
 
 /// Settings > Boost control and Bomb button (`PausePopup`'s settings page).
 #[derive(Clone, Copy, PartialEq)]
@@ -173,7 +181,10 @@ struct State {
 }
 
 thread_local! {
-    static STATE: RefCell<State> = RefCell::new(State::default());
+    static STATE: RefCell<State> = RefCell::new(State {
+        shown: cfg!(target_os = "ios"),
+        ..State::default()
+    });
 }
 
 fn rest(side: usize) -> Vec2 {
@@ -186,8 +197,8 @@ fn rest(side: usize) -> Vec2 {
 
 /// Centres of all touch action buttons: `(bomb, weapon, boost, gravity)`.
 fn button_positions(layout: Layout) -> (Option<Vec2>, Vec2, Vec2, Vec2) {
-    let left = -edge() + 34.0;
-    let right = CANVAS_W + edge() - 34.0;
+    let left = -edge() + BUTTON_EDGE_INSET;
+    let right = CANVAS_W + edge() - BUTTON_EDGE_INSET;
     let upper_y = 96.0;
     let lower_y = 154.0;
 
@@ -416,12 +427,14 @@ pub fn poll(dt: f32, layout: Option<Layout>) {
         } else {
             s.since_touch += dt;
             let non_touch_input = !get_keys_pressed().is_empty() || crate::pad::any_down();
-            let real_mouse_move = mouse != s.last_mouse && s.since_touch > MOUSE_HIDE_GRACE;
+            let real_mouse_move = !cfg!(target_os = "ios")
+                && mouse != s.last_mouse
+                && s.since_touch > MOUSE_HIDE_GRACE;
             if non_touch_input || real_mouse_move {
                 s.shown = false;
                 s.last_mouse = mouse;
             } else if mouse != s.last_mouse {
-                // Absorb synthetic mobile browser mousemove right after touchend.
+                // Absorb synthetic mobile mousemove right after touchend.
                 s.last_mouse = mouse;
             }
         }

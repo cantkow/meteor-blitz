@@ -57,7 +57,7 @@ fn stick(x: f32, y_up: f32) -> Vec2 {
 
 /// macOS: Apple's GameController framework, which is how Xbox, PlayStation
 /// and MFi pads are exposed (their raw HID reports are vendor-specific).
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 mod raw {
     use super::*;
     use objc2::rc::{Allocated, Retained};
@@ -252,7 +252,7 @@ mod raw {
 }
 
 /// Windows and Linux: gilrs.
-#[cfg(all(not(target_arch = "wasm32"), not(target_os = "macos")))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "macos"), not(target_os = "ios")))]
 mod raw {
     use super::*;
     use gilrs::ff::{BaseEffect, BaseEffectType, Effect, EffectBuilder, Repeat, Replay, Ticks};

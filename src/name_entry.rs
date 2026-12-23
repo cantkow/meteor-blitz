@@ -20,11 +20,13 @@ impl NameEntry {
         // Keys pressed while the window was opening would otherwise land in
         // the field, and a stray Enter would confirm it.
         while get_char_pressed().is_some() {}
+        #[cfg(target_os = "ios")]
+        macroquad::miniquad::window::show_keyboard(true);
         NameEntry { name: String::new(), score }
     }
 
-    /// Returns `true` once the player confirms with Enter, or skips with
-    /// Escape (the table then files the default name).
+    /// Returns `true` once the player confirms with Enter (or tapping ENTER),
+    /// or skips with Escape (the table then files the default name).
     pub fn update(&mut self) -> bool {
         while let Some(c) = get_char_pressed() {
             if c.is_ascii_alphanumeric() && self.name.len() < 8 {
@@ -34,7 +36,14 @@ impl NameEntry {
         if is_key_pressed(KeyCode::Backspace) {
             self.name.pop();
         }
-        crate::pad::enter_pressed() || is_key_pressed(KeyCode::Escape)
+        let tap_enter = is_mouse_button_pressed(MouseButton::Left)
+            && Rect::new(160.0, 210.0, 160.0, 42.0).contains(Canvas::mouse());
+        let done = tap_enter || crate::pad::enter_pressed() || is_key_pressed(KeyCode::Escape);
+        #[cfg(target_os = "ios")]
+        if done {
+            macroquad::miniquad::window::show_keyboard(false);
+        }
+        done
     }
 
     pub fn draw(
