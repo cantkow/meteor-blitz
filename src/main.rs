@@ -1667,7 +1667,14 @@ async fn main() {
                         let icon = hud::pause_rect(settings.hud_scale);
                         let clicked = is_mouse_button_pressed(MouseButton::Left)
                             && icon.contains(Canvas::mouse());
-                        if (is_key_pressed(KeyCode::Escape) || pad_pause || clicked) && g.can_pause() {
+                        let auto_pause = touch::take_auto_pause()
+                            && cfg!(target_os = "ios")
+                            && settings.auto_pause
+                            && touch::shown()
+                            && g.is_ready();
+                        if (is_key_pressed(KeyCode::Escape) || pad_pause || clicked || auto_pause)
+                            && g.can_pause()
+                        {
                             pause = Some(Pause::menu());
                         }
                     }

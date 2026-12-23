@@ -39,8 +39,17 @@ const AIM_DEAD: f32 = 0.18;
 /// Touches above this line belong to the HUD (the pause icon).
 const HUD_BAND: f32 = 44.0;
 /// Button radius (canvas units); hit radius is generously padded.
-const BUTTON: f32 = 21.0;
-const BUTTON_HIT: f32 = 1.38;
+const BUTTON: f32 = 20.0;
+const BUTTON_HIT: f32 = 1.32;
+/// How long (seconds) with zero fingers on screen after active touch play
+/// before iOS auto-pause triggers. Short enough to feel immediate while
+/// ignoring momentary two-thumb repositions.
+const AUTO_PAUSE_DELAY: f32 = 0.22;
+/// Minimum stick hold time (s) or drag distance (canvas units) before a single
+/// touch counts as engaged gameplay for auto-pause (guards against brief taps
+/// lingering from menu/resume buttons).
+const ENGAGE_HOLD: f32 = 0.12;
+const ENGAGE_TRAVEL: f32 = 6.0;
 /// GameScreen::updateStateReady: double tap on the aim side activates gravity gun.
 const DOUBLE_TAP: f32 = 0.32;
 /// Boost "Tap": a quick tap on the move side when `layout.boost == 0`.
@@ -54,11 +63,6 @@ const MOUSE_HIDE_GRACE: f32 = 0.55;
 const REST_INSET: Vec2 = vec2(84.0, 62.0);
 #[cfg(not(target_os = "ios"))]
 const REST_INSET: Vec2 = vec2(68.0, 62.0);
-/// Horizontal inset from the left/right screen edges for action buttons.
-#[cfg(target_os = "ios")]
-const BUTTON_EDGE_INSET: f32 = 54.0;
-#[cfg(not(target_os = "ios"))]
-const BUTTON_EDGE_INSET: f32 = 34.0;
 
 /// Settings > Boost control and Bomb button (`PausePopup`'s settings page).
 #[derive(Clone, Copy, PartialEq)]
@@ -178,6 +182,12 @@ struct State {
     switch_weapon: bool,
     boost: bool,
     gun: bool,
+    /// True once the player has actively engaged touch sticks since unpausing.
+    engaged: bool,
+    /// Continuous time with zero fingers touching the screen after engaging.
+    no_touch_time: f32,
+    /// Pending iOS auto-pause trigger once both fingers have been lifted.
+    auto_pause: bool,
 }
 
 thread_local! {
@@ -196,19 +206,25 @@ fn rest(side: usize) -> Vec2 {
 }
 
 /// Centres of all touch action buttons: `(bomb, weapon, boost, gravity)`.
+///
+/// Positioned in a tight thumb arc hugging each resting stick so Weapon Switch
+/// (left inner-upper) and Bomb (right inner-upper) require minimal thumb travel
+/// without overlapping the stick wheels or the central playfield.
 fn button_positions(layout: Layout) -> (Option<Vec2>, Vec2, Vec2, Vec2) {
-    let left = -edge() + BUTTON_EDGE_INSET;
-    let right = CANVAS_W + edge() - BUTTON_EDGE_INSET;
-    let upper_y = 96.0;
-    let lower_y = 154.0;
+    let ls = rest(0);
+    let rs = rest(1);
+    let left_inner = ls + vec2(60.0, -44.0);
+    let right_inner = rs + vec2(-60.0, -44.0);
+    let left_upper = ls + vec2(-8.0, -76.0);
+    let right_upper = rs + vec2(8.0, -76.0);
 
-    let bomb = layout.bomb.then(|| vec2(right, lower_y));
-    let weapon = vec2(left, lower_y);
+    let bomb = layout.bomb.then_some(right_inner);
+    let weapon = left_inner;
     let (boost, gravity) = if layout.boost == 2 {
         // User explicitly asked for Boost on the right side: swap upper slots.
-        (vec2(right, upper_y), vec2(left, upper_y))
+        (right_upper, left_upper)
     } else {
-        (vec2(left, upper_y), vec2(right, upper_y))
+        (left_upper, right_upper)
     };
     (bomb, weapon, boost, gravity)
 }
@@ -245,6 +261,9 @@ impl State {
         self.switch_weapon = false;
         self.boost = false;
         self.gun = false;
+        self.engaged = false;
+        self.no_touch_time = 0.0;
+        self.auto_pause = false;
     }
 
     fn handle_start(&mut self, layout: Layout, id: u64, p: Vec2) {
@@ -405,6 +424,29 @@ impl State {
         } else {
             self.sticks[1].smoothed = Vec2::ZERO;
         }
+
+        // Track active touch engagement so iOS can auto-pause when all fingers
+        // leave the screen without false-triggering right after stage entry or
+        // tapping Resume.
+        let both_sticks = self.sticks[0].id.is_some() && self.sticks[1].id.is_some();
+        let active_stick = self.sticks.iter().any(|k| {
+            k.id.is_some() && (k.held >= ENGAGE_HOLD || k.travel >= ENGAGE_TRAVEL)
+        });
+        if both_sticks || active_stick {
+            self.engaged = true;
+        }
+        if self.seen_ids.is_empty() {
+            if self.engaged {
+                self.no_touch_time += dt;
+                if self.no_touch_time >= AUTO_PAUSE_DELAY {
+                    self.auto_pause = true;
+                    self.engaged = false;
+                    self.no_touch_time = 0.0;
+                }
+            }
+        } else {
+            self.no_touch_time = 0.0;
+        }
     }
 }
 
@@ -492,6 +534,12 @@ pub fn take_gun() -> bool {
 /// Whether the dedicated touch Gravity button is currently held down.
 pub fn gravity_down() -> bool {
     STATE.with_borrow(|s| s.gravity_id.is_some())
+}
+
+/// Takes a pending iOS auto-pause trigger (fires once all fingers are lifted
+/// for `AUTO_PAUSE_DELAY` after actively engaging the touch controls).
+pub fn take_auto_pause() -> bool {
+    STATE.with_borrow_mut(|s| std::mem::take(&mut s.auto_pause))
 }
 
 /// Draws the sticks and buttons over the HUD, in canvas coordinates.
@@ -671,5 +719,60 @@ mod tests {
         assert_eq!(s.sticks[0].id, Some(7));
         s.step_touches(1.0 / 60.0, layout, &[(7, TouchPhase::Moved, vec2(146.0, 240.0))]);
         assert!(s.sticks[0].smoothed.x > 0.2);
+    }
+
+    #[test]
+    fn buttons_hug_sticks_without_overlapping() {
+        let layout = Layout { boost: 0, bomb: true };
+        let (bomb, weapon, boost, gravity) = button_positions(layout);
+        let bomb = bomb.unwrap();
+        let ls = rest(0);
+        let rs = rest(1);
+        let min_clear = RADIUS + BUTTON * 0.5;
+        assert!(weapon.distance(ls) > min_clear && weapon.distance(ls) < 80.0);
+        assert!(bomb.distance(rs) > min_clear && bomb.distance(rs) < 80.0);
+        assert!(boost.distance(ls) > min_clear && boost.distance(ls) < 82.0);
+        assert!(gravity.distance(rs) > min_clear && gravity.distance(rs) < 82.0);
+        assert!(weapon.distance(boost) > BUTTON * 2.8);
+        assert!(bomb.distance(gravity) > BUTTON * 2.8);
+    }
+
+    #[test]
+    fn auto_pause_fires_only_when_both_fingers_lifted_after_play() {
+        let layout = Layout { boost: 0, bomb: true };
+        let mut s = State::default();
+        let dt = 1.0 / 60.0;
+
+        // No touches yet (e.g. just resumed): must never auto-pause.
+        for _ in 0..30 {
+            s.step_touches(dt, layout, &[]);
+        }
+        assert!(!s.auto_pause);
+
+        // Engage both sticks.
+        let p_left = rest(0);
+        let p_right = rest(1);
+        s.step_touches(dt, layout, &[(1, TouchPhase::Started, p_left), (2, TouchPhase::Started, p_right)]);
+        assert!(s.engaged);
+
+        // Lift only one finger (still holding right stick): must NOT auto-pause.
+        s.step_touches(dt, layout, &[(1, TouchPhase::Ended, p_left), (2, TouchPhase::Stationary, p_right)]);
+        for _ in 0..30 {
+            s.step_touches(dt, layout, &[(2, TouchPhase::Stationary, p_right)]);
+        }
+        assert!(!s.auto_pause);
+
+        // Lift second finger too: after AUTO_PAUSE_DELAY it triggers once.
+        s.step_touches(dt, layout, &[(2, TouchPhase::Ended, p_right)]);
+        for _ in 0..20 {
+            s.step_touches(dt, layout, &[]);
+        }
+        assert!(std::mem::take(&mut s.auto_pause));
+
+        // Staying untouched after auto-pause must not re-fire.
+        for _ in 0..30 {
+            s.step_touches(dt, layout, &[]);
+        }
+        assert!(!s.auto_pause);
     }
 }

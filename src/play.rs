@@ -1324,6 +1324,11 @@ impl Play {
         self.tutorial.as_ref().is_none_or(Tutorial::can_pause)
     }
 
+    /// True once stage entry warp-in has finished and active gameplay is live.
+    pub fn is_ready(&self) -> bool {
+        matches!(self.state, State::Ready)
+    }
+
     /// Whether the tutorial allows a control (always outside it).
     fn allowed(&self, gate: fn(&Tutorial) -> bool) -> bool {
         self.tutorial.as_ref().is_none_or(gate)
