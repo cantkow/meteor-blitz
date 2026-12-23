@@ -39,7 +39,7 @@ mod waves;
 mod weapons;
 
 use std::collections::HashMap;
-#[cfg(all(not(target_arch = "wasm32"), not(target_os = "macos")))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "macos"), not(target_os = "ios")))]
 use std::time::{Duration, Instant};
 
 use macroquad::audio::{
@@ -1285,12 +1285,12 @@ async fn main() {
     // the cap (0 = uncapped, for benchmarks). Screenshot runs stay uncapped
     // unless MB_FPS is given, so MB_SHOT_FRAME keeps selecting the same
     // simulation state as before pacing existed.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "ios")))]
     let fps_override: Option<f64> = std::env::var("MB_FPS")
         .ok()
         .and_then(|v| v.parse().ok())
         .or(if shot_path.is_some() { Some(0.0) } else { None });
-    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "macos")))]
+    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "macos"), not(target_os = "ios")))]
     let mut next_deadline = Instant::now();
 
     loop {
@@ -1872,14 +1872,14 @@ async fn main() {
             }
             std::process::exit(0);
         }
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(all(not(target_arch = "wasm32"), not(target_os = "ios")))]
         let target_fps = fps_override.unwrap_or(settings.fps as f64);
         // macOS: the frame timer asks for the next frame, so the event loop
         // waits (and the run loop turns) between frames.
         #[cfg(target_os = "macos")]
         frame_timer::set_rate(target_fps);
         next_frame().await;
-        #[cfg(all(not(target_arch = "wasm32"), not(target_os = "macos")))]
+        #[cfg(all(not(target_arch = "wasm32"), not(target_os = "macos"), not(target_os = "ios")))]
         {
             if target_fps > 0.0 {
                 let period = Duration::from_secs_f64(1.0 / target_fps);

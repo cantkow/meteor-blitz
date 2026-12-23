@@ -19,10 +19,16 @@ use {
     std::{
         cell::RefCell,
         os::raw::c_void,
-        sync::{mpsc, Arc, Mutex},
-        thread::{self},
+        sync::{
+            atomic::{AtomicU32, Ordering},
+            mpsc, Arc, Mutex,
+        },
     },
 };
+
+/// Updated at the start of every `glkView:drawInRect:` because `GLKView`
+/// can recreate its default framebuffer on rotation or foldable display changes.
+pub(crate) static CURRENT_DEFAULT_FB: AtomicU32 = AtomicU32::new(0);
 
 struct MainThreadState {
     quit: bool,
@@ -44,6 +50,9 @@ struct IosDisplay {
     _gles2: bool,
     f: Option<Box<dyn 'static + FnOnce() -> Box<dyn EventHandler>>>,
     state: Arc<Mutex<MainThreadState>>,
+    rx: mpsc::Receiver<Message>,
+    requests_rx: mpsc::Receiver<crate::native::Request>,
+    display_link: ObjcId,
 }
 
 impl IosDisplay {
@@ -155,12 +164,7 @@ pub fn define_glk_or_mtk_view(superclass: &Class) -> *const Class {
                 let touch_id = ios_touch as u64;
                 let mut ios_pos: NSPoint = msg_send![ios_touch, locationInView: this];
 
-                let scale: f64 = if native_display().lock().unwrap().high_dpi {
-                    let main_screen: ObjcId = msg_send![class!(UIScreen), mainScreen];
-                    msg_send![main_screen, scale]
-                } else {
-                    msg_send![this, contentScaleFactor]
-                };
+                let scale: f64 = native_display().lock().unwrap().dpi_scale as f64;
                 ios_pos.x *= scale;
                 ios_pos.y *= scale;
 
@@ -324,46 +328,222 @@ unsafe fn get_proc_address(name: *const u8) -> Option<unsafe extern "C" fn()> {
 pub fn define_glk_or_mtk_view_dlg(superclass: &Class) -> *const Class {
     let mut decl = ClassDecl::new("QuadViewDlg", superclass).unwrap();
 
-    extern "C" fn draw_in_rect(this: &Object, _: Sel, _: ObjcId, _: ObjcId) {
+    extern "C" fn on_display_link(this: &Object, _: Sel, _: ObjcId) {
         let payload = get_window_payload(this);
-        if payload.event_handler.is_none() {
-            payload.init_event_handler();
+        while let Ok(request) = payload.requests_rx.try_recv() {
+            let mut s = payload.state.lock().unwrap();
+            s.process_request(request);
+        }
+        let paused = payload.state.lock().unwrap().paused;
+        while let Ok(msg) = payload.rx.try_recv() {
+            match msg {
+                Message::Pause => {
+                    payload.state.lock().unwrap().paused = true;
+                }
+                Message::Resume => {
+                    payload.state.lock().unwrap().paused = false;
+                }
+                Message::Destroy => {
+                    payload.state.lock().unwrap().quit = true;
+                }
+                Message::ShowKeyboard(show) => {
+                    payload.show_keyboard(show);
+                }
+                Message::Touch {
+                    phase,
+                    touch_id,
+                    x,
+                    y,
+                } => {
+                    if let Some(ref mut event_handler) = payload.event_handler {
+                        event_handler.touch_event(phase, touch_id, x, y);
+                    }
+                }
+                Message::Character { character } => {
+                    if let Some(character) = char::from_u32(character) {
+                        if let Some(ref mut event_handler) = payload.event_handler {
+                            event_handler.char_event(character, Default::default(), false);
+                        }
+                    }
+                }
+                Message::KeyDown { keycode } => {
+                    let keymods = {
+                        let mut state = payload.state.lock().unwrap();
+                        match keycode {
+                            KeyCode::LeftShift | KeyCode::RightShift => state.keymods.shift = true,
+                            KeyCode::LeftControl | KeyCode::RightControl => {
+                                state.keymods.ctrl = true
+                            }
+                            KeyCode::LeftAlt | KeyCode::RightAlt => state.keymods.alt = true,
+                            KeyCode::LeftSuper | KeyCode::RightSuper => state.keymods.logo = true,
+                            _ => {}
+                        }
+                        state.keymods
+                    };
+                    if let Some(ref mut event_handler) = payload.event_handler {
+                        event_handler.key_down_event(keycode, keymods, false);
+                    }
+                }
+                Message::KeyUp { keycode } => {
+                    let keymods = {
+                        let mut state = payload.state.lock().unwrap();
+                        match keycode {
+                            KeyCode::LeftShift | KeyCode::RightShift => {
+                                state.keymods.shift = false
+                            }
+                            KeyCode::LeftControl | KeyCode::RightControl => {
+                                state.keymods.ctrl = false
+                            }
+                            KeyCode::LeftAlt | KeyCode::RightAlt => state.keymods.alt = false,
+                            KeyCode::LeftSuper | KeyCode::RightSuper => state.keymods.logo = false,
+                            _ => {}
+                        }
+                        state.keymods
+                    };
+                    if let Some(ref mut event_handler) = payload.event_handler {
+                        event_handler.key_up_event(keycode, keymods);
+                    }
+                }
+                Message::Resize { width, height } => {
+                    if let Some(ref mut event_handler) = payload.event_handler {
+                        event_handler.resize_event(width as _, height as _);
+                    }
+                }
+            }
+        }
+        if !paused {
+            unsafe {
+                // Keep GLKView contentScaleFactor synced to the active window's
+                // screen (important on foldable dual-display devices).
+                let win: ObjcId = msg_send![payload.view, window];
+                if !win.is_null() {
+                    let screen: ObjcId = msg_send![win, screen];
+                    if !screen.is_null() && native_display().lock().unwrap().high_dpi {
+                        let s: f64 = msg_send![screen, scale];
+                        let cur: f64 = msg_send![payload.view, contentScaleFactor];
+                        if s > 0.0 && (s - cur).abs() > 0.01 {
+                            msg_send_![payload.view, setContentScaleFactor: s];
+                        }
+                    }
+                }
+                match payload.gfx_api {
+                    AppleGfxApi::OpenGl => {
+                        msg_send_![payload.view, display];
+                    }
+                    AppleGfxApi::Metal => {
+                        msg_send_![payload.view, draw];
+                    }
+                }
+            }
+        }
+    }
+
+    extern "C" fn draw_in_rect(this: &Object, _: Sel, _: ObjcId, _: NSRect) {
+        let payload = get_window_payload(this);
+
+        // Capture GLKView's live framebuffer binding every frame (GLKView can
+        // recreate its FBO on rotation or foldable display transitions).
+        if payload.gfx_api == AppleGfxApi::OpenGl && payload.event_handler.is_some() {
+            let mut fb: crate::native::gl::GLint = 0;
+            unsafe {
+                crate::native::gl::glGetIntegerv(
+                    crate::native::gl::GL_FRAMEBUFFER_BINDING,
+                    &mut fb,
+                );
+            }
+            if fb >= 0 {
+                CURRENT_DEFAULT_FB.store(fb as u32, Ordering::Relaxed);
+            }
         }
 
-        let main_screen: ObjcId = unsafe { msg_send![class!(UIScreen), mainScreen] };
         let view_rect: NSRect = unsafe { msg_send![payload.view, bounds] };
-        let screen_rect: NSRect = if view_rect.size.width > 1.0 && view_rect.size.height > 1.0 {
-            view_rect
-        } else {
-            unsafe { msg_send![main_screen, bounds] }
+        let (screen_width, screen_height, dpi_scale) = unsafe {
+            let mut dw: isize = 0;
+            let mut dh: isize = 0;
+            if payload.gfx_api == AppleGfxApi::OpenGl {
+                dw = msg_send![payload.view, drawableWidth];
+                dh = msg_send![payload.view, drawableHeight];
+            }
+            if dw > 0 && dh > 0 {
+                let scale = if view_rect.size.width > 1.0 {
+                    (dw as f32 / view_rect.size.width as f32).max(0.5)
+                } else {
+                    let csf: f64 = msg_send![payload.view, contentScaleFactor];
+                    (csf as f32).max(1.0)
+                };
+                (dw as i32, dh as i32, scale)
+            } else {
+                let win: ObjcId = msg_send![payload.view, window];
+                let screen: ObjcId = if !win.is_null() {
+                    let s: ObjcId = msg_send![win, screen];
+                    if !s.is_null() {
+                        s
+                    } else {
+                        msg_send![class!(UIScreen), mainScreen]
+                    }
+                } else {
+                    msg_send![class!(UIScreen), mainScreen]
+                };
+                let rect = if view_rect.size.width > 1.0 && view_rect.size.height > 1.0 {
+                    view_rect
+                } else {
+                    msg_send![screen, bounds]
+                };
+                let scale: f64 = if native_display().lock().unwrap().high_dpi {
+                    msg_send![screen, scale]
+                } else {
+                    msg_send![payload.view, contentScaleFactor]
+                };
+                (
+                    (rect.size.width * scale).round() as i32,
+                    (rect.size.height * scale).round() as i32,
+                    (scale as f32).max(0.5),
+                )
+            }
         };
-        let high_dpi = native_display().lock().unwrap().high_dpi;
 
-        let scale: f64 = if high_dpi {
-            unsafe { msg_send![main_screen, scale] }
-        } else {
-            unsafe { msg_send![payload.view, contentScaleFactor] }
-        };
-        let screen_width = (screen_rect.size.width * scale).round() as i32;
-        let screen_height = (screen_rect.size.height * scale).round() as i32;
-
-        if native_display().lock().unwrap().screen_width != screen_width
-            || native_display().lock().unwrap().screen_height != screen_height
-            || (native_display().lock().unwrap().dpi_scale - scale as f32).abs() > 0.01
-        {
-            {
-                let mut d = native_display().lock().unwrap();
+        let resized = {
+            let mut d = native_display().lock().unwrap();
+            let changed = d.screen_width != screen_width
+                || d.screen_height != screen_height
+                || (d.dpi_scale - dpi_scale).abs() > 0.01;
+            if changed {
                 d.screen_width = screen_width;
                 d.screen_height = screen_height;
-                d.dpi_scale = scale as f32;
+                d.dpi_scale = dpi_scale;
             }
-            send_message(Message::Resize {
-                width: screen_width,
-                height: screen_height,
-            });
+            changed
+        };
+
+        if payload.event_handler.is_none() {
+            payload.init_event_handler();
+            if payload.gfx_api == AppleGfxApi::OpenGl {
+                let mut fb: crate::native::gl::GLint = 0;
+                unsafe {
+                    crate::native::gl::glGetIntegerv(
+                        crate::native::gl::GL_FRAMEBUFFER_BINDING,
+                        &mut fb,
+                    );
+                }
+                if fb >= 0 {
+                    CURRENT_DEFAULT_FB.store(fb as u32, Ordering::Relaxed);
+                }
+            }
         }
 
         if let Some(ref mut event_handler) = payload.event_handler {
+            if resized {
+                log(&format!(
+                    "[MB_IOS] resize view=({:.1}x{:.1}) drawable=({}x{}) dpi={:.3} fb={}",
+                    view_rect.size.width,
+                    view_rect.size.height,
+                    screen_width,
+                    screen_height,
+                    dpi_scale,
+                    CURRENT_DEFAULT_FB.load(Ordering::Relaxed)
+                ));
+                event_handler.resize_event(screen_width as f32, screen_height as f32);
+            }
             event_handler.update();
             event_handler.draw();
             let mut s = payload.state.lock().unwrap();
@@ -372,13 +552,17 @@ pub fn define_glk_or_mtk_view_dlg(superclass: &Class) -> *const Class {
     }
     // wrapper to make sel! macros happy
     extern "C" fn draw_in_rect2(this: &Object, s: Sel, o: ObjcId) {
-        draw_in_rect(this, s, o, nil);
+        draw_in_rect(this, s, o, NSRect::new(0.0, 0.0, 0.0, 0.0));
     }
 
     unsafe {
         decl.add_method(
+            sel!(onDisplayLink:),
+            on_display_link as extern "C" fn(&Object, Sel, ObjcId),
+        );
+        decl.add_method(
             sel!(glkView: drawInRect:),
-            draw_in_rect as extern "C" fn(&Object, Sel, ObjcId, ObjcId),
+            draw_in_rect as extern "C" fn(&Object, Sel, ObjcId, NSRect),
         );
 
         decl.add_method(
@@ -475,7 +659,8 @@ unsafe fn create_opengl_view(screen_rect: NSRect, _sample_count: i32, high_dpi: 
     msg_send_![glk_view_obj, setContext: eagl_context_obj];
 
     msg_send_![glk_view_obj, setDelegate: glk_view_dlg_obj];
-    msg_send_![glk_view_obj, setEnableSetNeedsDisplay: YES];
+    msg_send_![glk_view_obj, setEnableSetNeedsDisplay: NO];
+    msg_send_![glk_view_obj, setAutoresizingMask: 18usize];
     msg_send_![glk_view_obj, setUserInteractionEnabled: YES];
     msg_send_![glk_view_obj, setMultipleTouchEnabled: YES];
     if high_dpi {
@@ -520,6 +705,7 @@ unsafe fn create_metal_view(screen_rect: NSRect, _sample_count: i32, _high_dpi: 
     msg_send_![mtk_view_obj, setDevice: device];
     msg_send_![mtk_view_obj, setUserInteractionEnabled: YES];
     msg_send_![mtk_view_obj, setMultipleTouchEnabled: YES];
+    msg_send_![mtk_view_obj, setAutoresizingMask: 18usize];
 
     View {
         view: mtk_view_obj,
@@ -635,6 +821,9 @@ unsafe fn setup_window(window_obj: ObjcId, screen_rect: NSRect) {
         event_handler: None,
         _gles2: view._gles2,
         state: state_original.clone(),
+        rx,
+        requests_rx,
+        display_link: nil,
     });
     let payload_ptr = Box::into_raw(payload) as *mut std::ffi::c_void;
 
@@ -648,13 +837,27 @@ unsafe fn setup_window(window_obj: ObjcId, screen_rect: NSRect) {
     msg_send_![window_obj, setRootViewController: view.view_ctrl];
     msg_send_![window_obj, makeKeyAndVisible];
 
+    // Drive rendering with a main-thread CADisplayLink synced to vsync
+    // (eliminates shearing/tearing and background-thread GLKView races).
+    extern "C" {
+        static NSRunLoopCommonModes: ObjcId;
+    }
+    let display_link: ObjcId = msg_send![
+        class!(CADisplayLink),
+        displayLinkWithTarget: view.view_dlg
+        selector: sel!(onDisplayLink:)
+    ];
+    let run_loop: ObjcId = msg_send![class!(NSRunLoop), mainRunLoop];
+    msg_send_![display_link, addToRunLoop: run_loop forMode: NSRunLoopCommonModes];
+    (*(payload_ptr as *mut IosDisplay)).display_link = display_link;
+
     // Optional Simulator verification hook: MB_TOUCH_SCRIPT="ms:phase:id:xfrac:yfrac;..."
     // injects real Touch messages in physical screen pixels through the exact
     // same pipeline as UIKit touchesBegan/Moved/Ended. Inactive when unset.
     if let Ok(script) = std::env::var("MB_TOUCH_SCRIPT") {
         let tx_script = MESSAGES_TX.with(|t| t.borrow().clone());
         if let Some(tx_script) = tx_script {
-            thread::spawn(move || {
+            std::thread::spawn(move || {
                 let mut elapsed_ms: u64 = 0;
                 for item in script.split(';').map(str::trim).filter(|s| !s.is_empty()) {
                     let parts: Vec<&str> = item.split(':').collect();
@@ -672,7 +875,7 @@ unsafe fn setup_window(window_obj: ObjcId, screen_rect: NSRect) {
                     let Ok(xf) = parts[3].parse::<f32>() else { continue };
                     let Ok(yf) = parts[4].parse::<f32>() else { continue };
                     if at_ms > elapsed_ms {
-                        thread::sleep(std::time::Duration::from_millis(at_ms - elapsed_ms));
+                        std::thread::sleep(std::time::Duration::from_millis(at_ms - elapsed_ms));
                         elapsed_ms = at_ms;
                     }
                     let (sw, sh) = {
@@ -689,75 +892,6 @@ unsafe fn setup_window(window_obj: ObjcId, screen_rect: NSRect) {
             });
         }
     }
-
-    struct SendHack<F>(F);
-    unsafe impl<F> Send for SendHack<F> {}
-
-    let state = SendHack(state_original.clone());
-    thread::spawn(move || {
-        let s = state.0;
-
-        loop {
-            while let Ok(request) = requests_rx.try_recv() {
-                s.lock().unwrap().process_request(request);
-            }
-
-            let block_on_wait = {
-                let s = s.lock().unwrap();
-                (conf.platform.blocking_event_loop && !s.update_requested) || s.paused
-            };
-
-            if block_on_wait {
-                let res = rx.recv();
-
-                if let Ok(msg) = res {
-                    let view;
-                    {
-                        let mut s = s.lock().unwrap();
-                        view = s.view;
-                        s.cur_msg = msg;
-                    }
-                    msg_send_![&*view, performSelectorOnMainThread:sel!(processMessage:) withObject:nil waitUntilDone:YES];
-                }
-            } else {
-                // process all the messages from the main thread
-                while let Ok(msg) = rx.try_recv() {
-                    let view;
-                    {
-                        let mut s = s.lock().unwrap();
-                        view = s.view;
-                        s.cur_msg = msg;
-                    }
-                    msg_send_![&*view, performSelectorOnMainThread:sel!(processMessage:) withObject:nil waitUntilDone:YES];
-                }
-            }
-
-            let update_requested;
-            let view;
-            {
-                let s = s.lock().unwrap();
-                update_requested = s.update_requested;
-                view = s.view;
-            }
-
-            if !conf.platform.blocking_event_loop || update_requested {
-                match conf.platform.apple_gfx_api {
-                    AppleGfxApi::OpenGl => {
-                        if conf.platform.blocking_event_loop {
-                            msg_send_![&*view, performSelectorOnMainThread:sel!(setNeedsDisplay) withObject:nil waitUntilDone:NO];
-                        } else {
-                            msg_send_![&*view, performSelectorOnMainThread:sel!(display) withObject:nil waitUntilDone:YES];
-                        }
-                    }
-                    AppleGfxApi::Metal => {
-                        msg_send_![&*view, performSelectorOnMainThread:sel!(setNeedsDisplay) withObject:nil waitUntilDone:NO];
-                    }
-                }
-            }
-
-            thread::yield_now();
-        }
-    });
 }
 
 pub fn define_scene_delegate() -> *const Class {

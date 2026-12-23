@@ -528,6 +528,18 @@ impl Default for GlContext {
 }
 
 impl GlContext {
+    fn active_default_framebuffer(&self) -> GLuint {
+        #[cfg(target_os = "ios")]
+        {
+            let fb =
+                crate::native::ios::CURRENT_DEFAULT_FB.load(std::sync::atomic::Ordering::Relaxed);
+            if fb != 0 {
+                return fb;
+            }
+        }
+        self.default_framebuffer
+    }
+
     pub fn new() -> GlContext {
         unsafe {
             let mut default_framebuffer: GLuint = 0;
@@ -1145,7 +1157,7 @@ impl RenderingBackend for GlContext {
                     glDrawBuffers(1, attachments.as_ptr() as _);
                 }
             }
-            glBindFramebuffer(GL_FRAMEBUFFER, self.default_framebuffer);
+            glBindFramebuffer(GL_FRAMEBUFFER, self.active_default_framebuffer());
         }
         let pass = RenderPassInternal {
             gl_fb,
@@ -1640,7 +1652,7 @@ impl RenderingBackend for GlContext {
                 let (screen_width, screen_height) = window::screen_size();
 
                 (
-                    self.default_framebuffer,
+                    self.active_default_framebuffer(),
                     screen_width as i32,
                     screen_height as i32,
                 )
@@ -1706,7 +1718,7 @@ impl RenderingBackend for GlContext {
                     }
                 }
             }
-            glBindFramebuffer(GL_FRAMEBUFFER, self.default_framebuffer);
+            glBindFramebuffer(GL_FRAMEBUFFER, self.active_default_framebuffer());
             self.cache.bind_buffer(GL_ARRAY_BUFFER, 0, None);
             self.cache.bind_buffer(GL_ELEMENT_ARRAY_BUFFER, 0, None);
 
